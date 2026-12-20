@@ -88,6 +88,8 @@ def video_info():
         "socket_timeout": 20,
         "extract_flat": False
     }
+    if PROXY:
+        options["proxy"] = PROXY
 
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
@@ -115,42 +117,96 @@ def video_info():
 
 
 
-import os, re, subprocess, tempfile, shutil
+import os, re, subprocess, tempfile, shutil, socket, ipaddress
+import requests
 from flask import send_file, after_this_request
 
 KEY = os.environ.get("MSV_KEY", "")
+PROXY = os.environ.get("YT_PROXY", "") or None
+MAX_BYTES = 80 * 1024 * 1024
+
+
+def safe_url(u):
+    """Chi http/https, chan IP noi bo (SSRF)."""
+    p = urlparse(u)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return False
+    try:
+        for ai in socket.getaddrinfo(p.hostname, None):
+            ip = ipaddress.ip_address(ai[4][0])
+            if (ip.is_private or ip.is_loopback or ip.is_link_local
+                    or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+                return False
+    except Exception:
+        return False
+    return True
+
+
+def fetch_direct(u, dest):
+    """Tai file truc tiep, theo chunk, dung ngay neu qua 80 MB; toi da 3 lan chuyen huong."""
+    for _ in range(4):
+        if not safe_url(u):
+            raise ValueError("blocked url")
+        r = requests.get(u, stream=True, timeout=20, allow_redirects=False,
+                         headers={"User-Agent": "Mozilla/5.0"})
+        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+            u = requests.compat.urljoin(u, r.headers["Location"])
+            r.close()
+            continue
+        r.raise_for_status()
+        n = 0
+        with open(dest, "wb") as f:
+            for chunk in r.iter_content(65536):
+                n += len(chunk)
+                if n > MAX_BYTES:
+                    raise ValueError("file too large (>80MB)")
+                f.write(chunk)
+        return
+    raise ValueError("too many redirects")
+
+
+def download_youtube(vid, tmp):
+    last = None
+    for clients in (["android_vr"], ["tv_simply"], ["mweb"], ["web_safari"], ["tv"]):
+        for f in os.listdir(tmp):
+            os.remove(os.path.join(tmp, f))
+        opts = {
+            "quiet": True, "no_warnings": True, "noplaylist": True,
+            "format": "worst[height>=144][ext=mp4]/worst[ext=mp4]/worst",
+            "outtmpl": os.path.join(tmp, "src.%(ext)s"),
+            "socket_timeout": 20, "max_filesize": MAX_BYTES,
+            "extractor_args": {"youtube": {"player_client": clients}},
+        }
+        if PROXY:
+            opts["proxy"] = PROXY
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download(["https://www.youtube.com/watch?v=" + vid])
+            return
+        except Exception as e:
+            last = e
+    raise last
 
 
 @app.route("/v")
 def convert():
-    """/v?id=VIDEOID&k=KEY  -> 3GP 176x144 cho may Nokia (toi da 10 phut)."""
+    """/v?k=KEY&id=YOUTUBEID  hoac  /v?k=KEY&url=LINK_MP4  -> 3GP 176x144 (toi da 10 phut)."""
     if not KEY or request.args.get("k") != KEY:
         return jsonify({"status": "error", "message": "forbidden"}), 403
     vid = request.args.get("id", "")
-    if not re.fullmatch(r"[\w-]{6,20}", vid):
+    direct = request.args.get("url", "")
+    if direct:
+        if not safe_url(direct):
+            return jsonify({"status": "error", "message": "bad url"}), 400
+        vid = "video"
+    elif not re.fullmatch(r"[\w-]{6,20}", vid):
         return jsonify({"status": "error", "message": "bad id"}), 400
     tmp = tempfile.mkdtemp()
     try:
-        last = None
-        for clients in (["android_vr"], ["tv_simply"], ["mweb"], ["web_safari"], ["tv"]):
-            for f in os.listdir(tmp):
-                os.remove(os.path.join(tmp, f))
-            opts = {
-                "quiet": True, "no_warnings": True, "noplaylist": True,
-                "format": "worst[height>=144][ext=mp4]/worst[ext=mp4]/worst",
-                "outtmpl": os.path.join(tmp, "src.%(ext)s"),
-                "socket_timeout": 20, "max_filesize": 80 * 1024 * 1024,
-                "extractor_args": {"youtube": {"player_client": clients}},
-            }
-            try:
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    ydl.download(["https://www.youtube.com/watch?v=" + vid])
-                last = None
-                break
-            except Exception as e:
-                last = e
-        if last is not None:
-            raise last
+        if direct:
+            fetch_direct(direct, os.path.join(tmp, "src.bin"))
+        else:
+            download_youtube(vid, tmp)
         src = [os.path.join(tmp, f) for f in os.listdir(tmp)][0]
         out = os.path.join(tmp, "out.3gp")
         subprocess.run(
