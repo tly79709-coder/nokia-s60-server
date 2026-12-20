@@ -90,6 +90,8 @@ def video_info():
     }
     if PROXY:
         options["proxy"] = PROXY
+    if COOKIE_FILE:
+        options["cookiefile"] = COOKIE_FILE
 
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
@@ -124,6 +126,16 @@ from flask import send_file, after_this_request
 KEY = os.environ.get("MSV_KEY", "")
 PROXY = os.environ.get("YT_PROXY", "") or None
 MAX_BYTES = 80 * 1024 * 1024
+COOKIE_FILE = None
+_cb = os.environ.get("YT_COOKIES_B64", "")
+if _cb:
+    try:
+        import base64
+        COOKIE_FILE = "/tmp/yt_cookies.txt"
+        with open(COOKIE_FILE, "wb") as _f:
+            _f.write(base64.b64decode(_cb))
+    except Exception:
+        COOKIE_FILE = None
 
 
 def safe_url(u):
@@ -179,6 +191,11 @@ def download_youtube(vid, tmp):
         }
         if PROXY:
             opts["proxy"] = PROXY
+        if COOKIE_FILE:
+            # yt-dlp co the ghi lai cookie: dung ban sao de file goc khong bi doi
+            cp = os.path.join(tmp, "..", "c_" + os.path.basename(tmp))
+            shutil.copyfile(COOKIE_FILE, cp)
+            opts["cookiefile"] = cp
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 ydl.download(["https://www.youtube.com/watch?v=" + vid])
@@ -218,6 +235,10 @@ def convert():
         @after_this_request
         def cleanup(resp):
             shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                os.remove(os.path.join(tmp, "..", "c_" + os.path.basename(tmp)))
+            except Exception:
+                pass
             return resp
         return send_file(out, mimetype="video/3gpp", download_name=vid + ".3gp")
     except Exception as e:
