@@ -131,14 +131,26 @@ def convert():
         return jsonify({"status": "error", "message": "bad id"}), 400
     tmp = tempfile.mkdtemp()
     try:
-        opts = {
-            "quiet": True, "no_warnings": True, "noplaylist": True,
-            "format": "worst[height>=144][ext=mp4]/worst[ext=mp4]/worst",
-            "outtmpl": os.path.join(tmp, "src.%(ext)s"),
-            "socket_timeout": 20, "max_filesize": 80 * 1024 * 1024,
-        }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.download(["https://www.youtube.com/watch?v=" + vid])
+        last = None
+        for clients in (["android_vr"], ["tv_simply"], ["mweb"], ["web_safari"], ["tv"]):
+            for f in os.listdir(tmp):
+                os.remove(os.path.join(tmp, f))
+            opts = {
+                "quiet": True, "no_warnings": True, "noplaylist": True,
+                "format": "worst[height>=144][ext=mp4]/worst[ext=mp4]/worst",
+                "outtmpl": os.path.join(tmp, "src.%(ext)s"),
+                "socket_timeout": 20, "max_filesize": 80 * 1024 * 1024,
+                "extractor_args": {"youtube": {"player_client": clients}},
+            }
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    ydl.download(["https://www.youtube.com/watch?v=" + vid])
+                last = None
+                break
+            except Exception as e:
+                last = e
+        if last is not None:
+            raise last
         src = [os.path.join(tmp, f) for f in os.listdir(tmp)][0]
         out = os.path.join(tmp, "out.3gp")
         subprocess.run(
